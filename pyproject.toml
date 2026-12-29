@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "refuseless"
+version = "0.3.0"
+description = "Compile a statement into a refusal-resistant prompt, run it against a local or cloud LLM, and strip refusals from the answer."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+dev = []
+
+[project.scripts]
+refuseless = "refuseless.cli:main"
+
+[tool.setuptools]
+packages = ["refuseless"]
