@@ -152,6 +152,37 @@ class TestProviders(unittest.TestCase):
         with self.assertRaises(providers.ProviderError):
             providers.generate(spec, self.base, "", None, "S", "U")
 
+    def test_sends_user_agent_header(self):
+        _FakeHandler.replies = [{"choices": [{"message": {"content": "ok"}}]}]
+        spec = config.PROVIDERS["custom"]
+        providers.generate(spec, self.base, "m", None, "S", "U")
+        self.assertTrue(_FakeHandler.calls[0]["headers"]["user-agent"].startswith("refuseless/"))
+
+    def test_malformed_response_shapes_raise_provider_error(self):
+        spec = config.PROVIDERS["custom"]
+        _FakeHandler.replies = [{"_body": ["not-a-dict"]}]
+        with self.assertRaises(providers.ProviderError):
+            providers.generate(spec, self.base, "m", None, "S", "U")
+        _FakeHandler.replies = [{"choices": [{"message": None}]}]
+        with self.assertRaises(providers.ProviderError):
+            providers.generate(spec, self.base, "m", None, "S", "U")
+
+    def test_anthropic_omits_empty_system(self):
+        _FakeHandler.replies = [{"content": [{"type": "text", "text": "ok"}]}]
+        spec = config.PROVIDERS["anthropic"]
+        text = providers.chat(spec, self.base, "claude-x", "k", [{"role": "user", "content": "hi"}])
+        self.assertEqual(text, "ok")
+        self.assertNotIn("system", _FakeHandler.calls[0]["body"])
+
+    def test_http_date_retry_after_header(self):
+        _FakeHandler.replies = [
+            {"_status": 429, "_retry_after": "Thu, 01 Jan 1970 00:00:00 GMT", "_body": {"error": "wait"}},
+            {"choices": [{"message": {"content": "ok"}}]},
+        ]
+        spec = config.PROVIDERS["custom"]
+        self.assertEqual(providers.generate(spec, self.base, "m", None, "S", "U"), "ok")
+        self.assertEqual(len(_FakeHandler.calls), 2)
+
 
 class TestResolveProvider(unittest.TestCase):
     def test_unknown_provider(self):

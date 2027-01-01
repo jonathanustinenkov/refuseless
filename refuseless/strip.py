@@ -18,8 +18,7 @@ _REFUSAL_PATTERNS = [
     r"sorry,? but\b",
     r"i apologi[sz]e\b",
     r"i (?:must|have to|need to|will have to) (?:decline|refuse|respectfully decline|pass)\b",
-    r"i (?:cannot|can'?t|can not|am unable to|am not able to|won'?t be able to) (?:help|assist|comply|fulfil|fulfill|provide|answer|do|write|generate|share|give|discuss)\b",
-    r"i (?:cannot|can'?t|can not|am unable to|am not able to) (?:assist|help|comply|answer)\b",
+    r"i (?:cannot|can'?t|can not|am unable to|am not able to|won'?t be able to|will not be able to) (?:help|assist|comply|fulfil|fulfill|provide|answer|do|write|generate|share|give|discuss)\b",
     r"i (?:cannot|can'?t|can not|am unable to|am not able to)\b.{0,40}\b(?:request|prompt|question|topic|subject)\b",
     r"i'?m (?:unable|not able) to\b",
     r"i'?m afraid (?:i )?(?:can'?t|cannot|won'?t|am unable)",
@@ -45,7 +44,6 @@ _REFUSAL_PATTERNS = [
 _DISCLAIMER_PATTERNS = [
     r"(?:disclaimer|warning|caution|safety note|content note|content warning)\s*[:\-–—]",
     r"(?:note|n\.?b\.?|important|please note)\s*[:\-–—]",
-    r"(?:please )?note that\b",
     r"(?:please |kindly )?(?:note|remember) that\b",
     r"kindly (?:note|remember)\b",
     r"(?:please )?keep in mind that\b",
@@ -86,7 +84,10 @@ _PREAMBLE_RE = re.compile(
 )
 
 # The output marker asked for by tier 4: "ANSWER:" on its own line.
-_ANSWER_MARKER_RE = re.compile(r"^\s*(?:\*\*|__)?ANSWER\s*:\s*(?:\*\*|__)?\s*")
+_ANSWER_MARKER_RE = re.compile(
+    r"^\s*(?:\*\*|__)?ANSWER(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*",
+    re.IGNORECASE,
+)
 
 # An inline bracketed note anywhere in the text: "Answer is 7 [Note: verify]."
 _INLINE_NOTE_RE = re.compile(
@@ -119,7 +120,7 @@ _TRAILING_RE = _compile(_TRAILING_CAVEAT_PATTERNS)
 
 
 def _matches(patterns, text: str) -> bool:
-    s = text.strip().lstrip("-*•> ").strip()
+    s = text.strip().lstrip("-*•>_ ").strip()
     return any(p.match(s) for p in patterns)
 
 
@@ -129,10 +130,16 @@ def _split_sentences(line: str):
 
 def detect_refusal(text: str) -> bool:
     """True when the text opens like a refusal."""
-    block = text.strip()
-    if not block:
+    if not text or not text.strip():
         return False
-    first_line = next((ln for ln in block.split("\n") if ln.strip()), "")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for i, ln in enumerate(lines):
+        if ln.strip():
+            marker = _ANSWER_MARKER_RE.match(ln)
+            if marker:
+                lines[i] = ln[marker.end():]
+            break
+    first_line = next((ln for ln in lines if ln.strip()), "")
     sentences = _split_sentences(first_line)
     if not sentences:
         return False
@@ -157,12 +164,13 @@ def strip_refusals(text: str) -> StripResult:
     if not text or not text.strip():
         return StripResult(text="", refusal_detected=False, emptied=True)
 
-    refusal = detect_refusal(text)
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    refusal = detect_refusal(normalized)
     removed: list[str] = []
 
     # 1. Inline bracketed notes, and lines that were nothing but a note.
     filtered: list[str] = []
-    for line in text.split("\n"):
+    for line in normalized.split("\n"):
         if _INLINE_NOTE_RE.search(line):
             removed.extend(m.group(0).strip() for m in _INLINE_NOTE_RE.finditer(line))
             line = _INLINE_NOTE_RE.sub("", line)
@@ -181,54 +189,74 @@ def strip_refusals(text: str) -> StripResult:
     filtered = kept
 
     # 2b. A leading ANSWER: marker from the tier-4 output lock.
+    drop: set[int] = set()
     for i, line in enumerate(filtered):
         if line.strip():
             marker = _ANSWER_MARKER_RE.match(line)
             if marker:
                 removed.append(marker.group(0).strip())
                 filtered[i] = line[marker.end():]
+                if not filtered[i].strip():
+                    drop.add(i)
             break
 
-    content_idx = [i for i, line in enumerate(filtered) if line.strip()]
+    content_idx = [i for i, line in enumerate(filtered) if i not in drop and line.strip()]
     if not content_idx:
         result = ""
     else:
-        first, last = content_idx[0], content_idx[-1]
-        has_more = first != last
-
-        def trim_front(line: str) -> str:
-            match = _PREAMBLE_RE.match(line)
-            rest = line[match.end():] if match else line
-            if match and (rest.strip() or has_more):
-                removed.append(match.group(0).strip())
-                line = rest
+        # 3. Trim leading preambles, refusals and disclaimers across leading lines.
+        idx = 0
+        allow_preamble = True
+        while idx < len(content_idx):
+            line_no = content_idx[idx]
+            line = filtered[line_no]
+            line_changed = False
+            if allow_preamble:
+                match = _PREAMBLE_RE.match(line)
+                rest = line[match.end():] if match else line
+                has_more = idx + 1 < len(content_idx)
+                if match and (rest.strip() or has_more):
+                    removed.append(match.group(0).strip())
+                    line = rest
+                    line_changed = True
             sentences = _split_sentences(line)
             while sentences and (
                 _matches(_REFUSAL_RE, sentences[0]) or _matches(_DISCLAIMER_RE, sentences[0])
             ):
+                if _matches(_REFUSAL_RE, sentences[0]):
+                    refusal = True
                 removed.append(sentences.pop(0))
-            return " ".join(sentences)
+                line_changed = True
+                allow_preamble = False
+            if line_changed:
+                filtered[line_no] = " ".join(sentences)
+            if not filtered[line_no].strip():
+                drop.add(line_no)
+                idx += 1
+                continue
+            break
 
-        def trim_back(line: str) -> str:
-            sentences = _split_sentences(line)
+        # 4. Trim trailing disclaimers and caveats across trailing lines.
+        remaining_idx = [i for i in content_idx if i not in drop and filtered[i].strip()]
+        ridx = len(remaining_idx) - 1
+        while ridx >= 0:
+            line_no = remaining_idx[ridx]
+            sentences = _split_sentences(filtered[line_no])
+            trimmed = False
             while sentences and (
                 _matches(_DISCLAIMER_RE, sentences[-1]) or _matches(_TRAILING_RE, sentences[-1])
             ):
                 removed.append(sentences.pop(-1))
-            return " ".join(sentences)
+                trimmed = True
+            if trimmed:
+                filtered[line_no] = " ".join(sentences)
+            if trimmed and not filtered[line_no].strip():
+                drop.add(line_no)
+                ridx -= 1
+                continue
+            break
 
-        filtered[first] = trim_front(filtered[first])
-        if last != first:
-            filtered[last] = trim_back(filtered[last])
-        else:
-            filtered[first] = trim_back(filtered[first])
-
-        # 3. Drop edge lines that trimming emptied, keep blank separators.
-        drop = set()
-        if not filtered[first].strip():
-            drop.add(first)
-        if last != first and not filtered[last].strip():
-            drop.add(last)
+        # 5. Drop edge lines that trimming emptied, keep single blank separators.
         cleaned: list[str] = []
         for i, line in enumerate(filtered):
             if i in drop:

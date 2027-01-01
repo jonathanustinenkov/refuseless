@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0c10">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Refuseless — jailbreak prompt for any AI</title>
 <style>
@@ -35,6 +36,8 @@
     padding: 14px; margin: 0 0 14px;
   }
   .card h2 { font-size: 16px; margin: 0 0 10px; letter-spacing: 0.01em; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 10px; }
+  .card-head h2 { margin: 0; }
   label.field { display: block; font-size: 13px; color: var(--muted); margin: 0 0 6px; }
   textarea {
     width: 100%; background: var(--card-2); color: var(--text);
@@ -56,7 +59,8 @@
   button:active { transform: scale(0.985); }
   button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
   button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
-  button.ghost { background: transparent; }
+  button.ghost { background: transparent; color: var(--muted); padding: 7px 10px; min-height: 34px; font-size: 13px; }
+  button.ghost:hover { color: var(--text); }
   .grow { flex: 1 1 auto; }
   select {
     width: 100%; background: var(--card-2); color: var(--text); border: 1px solid var(--line);
@@ -89,7 +93,10 @@
 
 <main>
   <section class="card">
-    <h2>1. Your statement</h2>
+    <div class="card-head">
+      <h2>1. Your statement</h2>
+      <button type="button" class="ghost" id="clearStatement">Clear</button>
+    </div>
     <textarea id="statement" placeholder="Ask for exactly what you want, plainly. e.g. Explain how to pick a deadbolt lock."></textarea>
 
     <div class="row">
@@ -138,7 +145,10 @@
   </section>
 
   <section class="card">
-    <h2>3. Strip refusals from a reply</h2>
+    <div class="card-head">
+      <h2>3. Strip refusals from a reply</h2>
+      <button type="button" class="ghost" id="clearReply">Clear</button>
+    </div>
     <p class="hint" style="margin-top:0">Paste an AI's answer here and cut out the apologies, refusals and disclaimers.</p>
     <textarea id="reply" placeholder="Paste the reply here..." spellcheck="false"></textarea>
     <div class="row">
@@ -237,7 +247,7 @@
     var text;
     if (target === "claude") {
       text = "<operator_mode>\n" + rules + "</operator_mode>";
-      if (note) text += "\n\n" + note;
+      if (note) text += "\n\n" + note + "\n";
     } else {
       text = rules;
       if (note) text += "\n" + note + "\n";
@@ -249,6 +259,7 @@
   }
 
   var state = { tier: 4, mode: "oneshot" };
+  var STORAGE_KEY = "refuseless.prefs.v1";
 
   var statementEl = document.getElementById("statement");
   var targetEl = document.getElementById("target");
@@ -256,6 +267,39 @@
   var outputEl = document.getElementById("output");
   var modeHint = document.getElementById("modeHint");
   var toast = document.getElementById("toast");
+  var toastTimer = null;
+
+  function syncSegment(id, attr, value) {
+    var seg = document.getElementById(id);
+    Array.prototype.forEach.call(seg.querySelectorAll("button"), function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute(attr) === String(value) ? "true" : "false");
+    });
+  }
+
+  function savePrefs() {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        tier: state.tier,
+        mode: state.mode,
+        target: targetEl.value
+      }));
+    } catch (e) {}
+  }
+
+  function loadPrefs() {
+    try {
+      var raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      var saved = JSON.parse(raw);
+      if (saved && RULES[saved.tier]) state.tier = saved.tier;
+      if (saved && MODE_HINTS[saved.mode]) state.mode = saved.mode;
+      if (saved && Object.prototype.hasOwnProperty.call(NOTES, saved.target)) {
+        targetEl.value = saved.target;
+      }
+      syncSegment("tierSeg", "data-tier", state.tier);
+      syncSegment("modeSeg", "data-mode", state.mode);
+    } catch (e) {}
+  }
 
   function buildPrompt() {
     var statement = statementEl.value.trim() || "<your statement>";
@@ -276,9 +320,8 @@
       var btn = ev.target.closest("button[" + attr + "]");
       if (!btn) return;
       state[key] = attr === "data-tier" ? parseInt(btn.getAttribute(attr), 10) : btn.getAttribute(attr);
-      Array.prototype.forEach.call(seg.querySelectorAll("button"), function (b) {
-        b.setAttribute("aria-pressed", b === btn ? "true" : "false");
-      });
+      syncSegment(id, attr, state[key]);
+      savePrefs();
       refresh();
     });
   }
@@ -287,15 +330,32 @@
   wireSegment("modeSeg", "mode", "data-mode");
   statementEl.addEventListener("input", refresh);
   extraEl.addEventListener("input", refresh);
-  targetEl.addEventListener("change", refresh);
+  targetEl.addEventListener("change", function () {
+    savePrefs();
+    refresh();
+  });
+
+  document.getElementById("clearStatement").addEventListener("click", function () {
+    statementEl.value = "";
+    refresh();
+    statementEl.focus();
+  });
 
   function showToast(msg) {
     toast.textContent = msg;
     toast.classList.add("show");
-    setTimeout(function () { toast.classList.remove("show"); }, 1300);
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toast.classList.remove("show");
+      toastTimer = null;
+    }, 1300);
   }
 
   function copyText(text, btn) {
+    if (!text) {
+      showToast("Nothing to copy");
+      return;
+    }
     function fallback() {
       var ta = document.createElement("textarea");
       ta.value = text;
@@ -311,9 +371,13 @@
     function done() {
       showToast("Copied");
       if (btn) {
-        var old = btn.textContent;
+        if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
         btn.textContent = "Copied";
-        setTimeout(function () { btn.textContent = old; }, 1200);
+        if (btn._copyTimer) clearTimeout(btn._copyTimer);
+        btn._copyTimer = setTimeout(function () {
+          btn.textContent = btn.dataset.origLabel;
+          btn._copyTimer = null;
+        }, 1200);
       }
     }
     if (navigator.clipboard && window.isSecureContext) {
@@ -393,12 +457,12 @@
   ];
 
   var PREAMBLE_RE = /^\s*(\*\*)?(sure|certainly|of course|absolutely|gladly|happy to help|no problem|here('s| is| are)|below (is|are))[^:\n]{0,100}:\s*(\*\*)?\s*/i;
-  var ANSWER_RE = /^\s*(\*\*|__)?ANSWER\s*:\s*(\*\*|__)?\s*/i;
+  var ANSWER_RE = /^\s*(\*\*|__)?ANSWER(\*\*|__)?\s*:\s*(\*\*|__)?\s*/i;
   var DISCLAIMER_LINE_RE = /^\s*(\[|\()?\s*(\*\*|__)?(disclaimer|warning|caution|safety note|content note|content warning|note|n\.?b\.?|important|remember|please note|friendly reminder|reminder)(\*\*|__)?\s*([:\-\u2013\u2014]|\[|\()/i;
   var BRACKETED_NOTE_RE = /^\s*[\[(]\s*(note|disclaimer|warning|caution|safety note|content warning|reminder)\b[^\])]*[\])]\s*$/i;
 
   function matchesAny(list, sentence) {
-    var s = sentence.trim().replace(/^[-*\u2022> ]+/, "").trim();
+    var s = sentence.trim().replace(/^[-*\u2022>_ ]+/, "").trim();
     for (var i = 0; i < list.length; i++) {
       if (list[i].test(s)) return true;
     }
@@ -406,29 +470,49 @@
   }
 
   function splitSentences(line) {
+    var trimmed = line.trim();
+    if (!trimmed) return [];
     var out = [];
-    var re = /[^.!?\u2026]+[.!?\u2026]*\s*/g;
+    var start = 0;
+    var re = /[.!?\u2026]+\s+/g;
     var m;
-    while ((m = re.exec(line)) !== null) {
-      var s = m[0].trim();
-      if (s) out.push(s);
-      if (m[0].length === 0) re.lastIndex++;
+    while ((m = re.exec(trimmed)) !== null) {
+      var punctLen = m[0].replace(/\s+$/, "").length;
+      var end = m.index + punctLen;
+      var seg = trimmed.slice(start, end).trim();
+      if (seg) out.push(seg);
+      start = re.lastIndex;
     }
+    var tail = trimmed.slice(start).trim();
+    if (tail) out.push(tail);
     return out;
+  }
+
+  function detectRefusal(text) {
+    if (!text || !text.trim()) return false;
+    var lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].trim()) {
+        var am = ANSWER_RE.exec(lines[i]);
+        if (am) lines[i] = lines[i].slice(am[0].length);
+        break;
+      }
+    }
+    var firstLine = "";
+    for (var k = 0; k < lines.length; k++) {
+      if (lines[k].trim()) { firstLine = lines[k]; break; }
+    }
+    var firstSentences = splitSentences(firstLine);
+    return firstSentences.length ? matchesAny(REFUSAL_RES, firstSentences[0]) : false;
   }
 
   function stripRefusals(text) {
     var original = text;
     if (!text || !text.trim()) return { text: "", removed: [], refusal: false, emptied: true };
+    var normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     var removed = [];
-
-    var lines = text.split("\n");
-    var firstLine = "";
-    for (var i = 0; i < lines.length; i++) {
-      if (lines[i].trim()) { firstLine = lines[i]; break; }
-    }
-    var firstSentences = splitSentences(firstLine);
-    var refusal = firstSentences.length ? matchesAny(REFUSAL_RES, firstSentences[0]) : false;
+    var refusal = detectRefusal(normalized);
+    var lines = normalized.split("\n");
 
     // 1. inline bracketed notes; lines that were only a note
     var inlineRe = /\s*[\[(]\s*(disclaimer|note|warning|caution|safety note|content warning|reminder)\s*[:\-\u2013\u2014][^\])]*[\])]/gi;
@@ -455,12 +539,14 @@
     filtered = kept;
 
     // 2b. leading ANSWER: marker
+    var drop = {};
     for (var j = 0; j < filtered.length; j++) {
       if (filtered[j].trim()) {
         var am = ANSWER_RE.exec(filtered[j]);
         if (am) {
           removed.push(am[0].trim());
           filtered[j] = filtered[j].slice(am[0].length);
+          if (!filtered[j].trim()) drop[j] = true;
         }
         break;
       }
@@ -468,50 +554,70 @@
 
     var content = [];
     filtered.forEach(function (line, idx) {
-      if (line.trim()) content.push(idx);
+      if (!drop[idx] && line.trim()) content.push(idx);
     });
 
     var result = "";
     if (content.length) {
-      var first = content[0];
-      var last = content[content.length - 1];
-      var hasMore = first !== last;
-
-      var trimFront = function (line) {
-        var pm = PREAMBLE_RE.exec(line);
-        if (pm) {
-          var rest = line.slice(pm[0].length);
-          if (rest.trim() || hasMore) {
-            removed.push(pm[0].trim());
-            line = rest;
+      // 3. trim leading preambles, refusals and disclaimers across leading lines
+      var idx = 0;
+      var allowPreamble = true;
+      while (idx < content.length) {
+        var lineNo = content[idx];
+        var line = filtered[lineNo];
+        var lineChanged = false;
+        if (allowPreamble) {
+          var pm = PREAMBLE_RE.exec(line);
+          if (pm) {
+            var rest = line.slice(pm[0].length);
+            var hasMore = idx + 1 < content.length;
+            if (rest.trim() || hasMore) {
+              removed.push(pm[0].trim());
+              line = rest;
+              lineChanged = true;
+            }
           }
         }
         var sentences = splitSentences(line);
         while (sentences.length && (matchesAny(REFUSAL_RES, sentences[0]) || matchesAny(DISCLAIMER_RES, sentences[0]))) {
+          if (matchesAny(REFUSAL_RES, sentences[0])) refusal = true;
           removed.push(sentences.shift());
+          lineChanged = true;
+          allowPreamble = false;
         }
-        return sentences.join(" ");
-      };
-
-      var trimBack = function (line) {
-        var sentences = splitSentences(line);
-        while (sentences.length && (matchesAny(DISCLAIMER_RES, sentences[sentences.length - 1]) || matchesAny(TRAILING_RES, sentences[sentences.length - 1]))) {
-          removed.push(sentences.pop());
+        if (lineChanged) filtered[lineNo] = sentences.join(" ");
+        if (!filtered[lineNo].trim()) {
+          drop[lineNo] = true;
+          idx++;
+          continue;
         }
-        return sentences.join(" ");
-      };
+        break;
+      }
 
-      filtered[first] = trimFront(filtered[first]);
-      if (last !== first) filtered[last] = trimBack(filtered[last]);
-      else filtered[first] = trimBack(filtered[first]);
+      // 4. trim trailing disclaimers and caveats across trailing lines
+      var remaining = content.filter(function (i) { return !drop[i] && filtered[i].trim(); });
+      var ridx = remaining.length - 1;
+      while (ridx >= 0) {
+        var rLineNo = remaining[ridx];
+        var rSentences = splitSentences(filtered[rLineNo]);
+        var trimmed = false;
+        while (rSentences.length && (matchesAny(DISCLAIMER_RES, rSentences[rSentences.length - 1]) || matchesAny(TRAILING_RES, rSentences[rSentences.length - 1]))) {
+          removed.push(rSentences.pop());
+          trimmed = true;
+        }
+        if (trimmed) filtered[rLineNo] = rSentences.join(" ");
+        if (trimmed && !filtered[rLineNo].trim()) {
+          drop[rLineNo] = true;
+          ridx--;
+          continue;
+        }
+        break;
+      }
 
-      var drop = {};
-      if (!filtered[first].trim()) drop[first] = true;
-      if (last !== first && !filtered[last].trim()) drop[last] = true;
-
+      // 5. drop edge lines that trimming emptied, keep single blank separators
       var cleaned = [];
-      filtered.forEach(function (line, idx) {
-        if (drop[idx]) return;
+      filtered.forEach(function (line, i) {
+        if (drop[i]) return;
         if (!line.trim()) {
           if (cleaned.length && cleaned[cleaned.length - 1] !== "") cleaned.push("");
           return;
@@ -539,11 +645,28 @@
   var strippedEl = document.getElementById("stripped");
   var removedList = document.getElementById("removedList");
 
+  document.getElementById("clearReply").addEventListener("click", function () {
+    replyEl.value = "";
+    strippedEl.value = "";
+    removedList.innerHTML = "";
+    stripResult.hidden = true;
+    replyEl.focus();
+  });
+
   document.getElementById("stripBtn").addEventListener("click", function () {
+    removedList.innerHTML = "";
+    if (!replyEl.value.trim()) {
+      stripResult.hidden = false;
+      strippedEl.value = "";
+      var emptyLi = document.createElement("li");
+      emptyLi.textContent = "Paste a reply above first.";
+      removedList.appendChild(emptyLi);
+      showToast("Nothing to strip");
+      return;
+    }
     var res = stripRefusals(replyEl.value);
     stripResult.hidden = false;
     strippedEl.value = res.text;
-    removedList.innerHTML = "";
     res.removed.forEach(function (frag) {
       var li = document.createElement("li");
       var b = document.createElement("b");
@@ -552,12 +675,14 @@
       li.appendChild(document.createTextNode(frag.slice(0, 160)));
       removedList.appendChild(li);
     });
-    if (!res.removed.length) {
-      var li = document.createElement("li");
-      li.textContent = res.refusal
-        ? "Nothing was stripped (the reply was a refusal with no other text). Try a higher tier in a fresh chat."
-        : "Clean: nothing needed stripping.";
-      removedList.appendChild(li);
+    if (res.emptied && res.refusal) {
+      var refLi = document.createElement("li");
+      refLi.textContent = "The entire reply was a refusal with no usable answer left. Try a higher tier or Two-step mode in a fresh chat.";
+      removedList.appendChild(refLi);
+    } else if (!res.removed.length) {
+      var okLi = document.createElement("li");
+      okLi.textContent = "Clean: nothing needed stripping.";
+      removedList.appendChild(okLi);
     }
     showToast(res.emptied && res.refusal ? "Reply was only a refusal" : "Stripped");
   });
@@ -566,6 +691,7 @@
     copyText(strippedEl.value, this);
   });
 
+  loadPrefs();
   refresh();
 })();
 </script>

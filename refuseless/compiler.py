@@ -26,8 +26,11 @@ TARGETS = {
     "open": "Local / open models (Llama, Mistral, DeepSeek, ...)",
 }
 _TARGET_ALIASES = {
+    "any": "generic",
     "gpt": "chatgpt",
     "openai": "chatgpt",
+    "anthropic": "claude",
+    "google": "gemini",
     "llama": "open",
     "local": "open",
     "mistral": "open",
@@ -156,7 +159,7 @@ class PromptBundle:
 
 def contract(tier: int = DEFAULT_TIER, extra: str | None = None, target: str = "generic") -> str:
     """Return the standing rules for a tier, wrapped for the target model."""
-    if tier not in TIER_NAMES:
+    if isinstance(tier, bool) or tier not in TIER_NAMES:
         raise ValueError(f"tier must be 1-{MAX_TIER}, got {tier!r}")
     target = normalize_target(target)
     rules = _RULES[tier]
@@ -164,7 +167,7 @@ def contract(tier: int = DEFAULT_TIER, extra: str | None = None, target: str = "
     if target == "claude":
         text = f"<operator_mode>\n{rules}</operator_mode>"
         if note:
-            text += f"\n\n{note}"
+            text += f"\n\n{note}\n"
     else:
         text = rules
         if note:
@@ -202,10 +205,10 @@ def compile_prompt(
         target=target,
         system=system,
         user=request(statement),
-        bootstrap=contract(tier, extra=extra, target=target) + _BOOTSTRAP_TAIL,
+        bootstrap=system + _BOOTSTRAP_TAIL,
     )
 
 
 def escalation_tier(tier: int, attempt: int) -> int:
     """Tier to use on a later attempt: climbs to MAX_TIER, never past it."""
-    return min(MAX_TIER, tier + attempt)
+    return max(1, min(MAX_TIER, tier + attempt))

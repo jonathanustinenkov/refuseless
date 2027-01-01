@@ -20,7 +20,7 @@ EXIT_PROVIDER = 4
 EPILOG = """\
 examples:
   refuseless compile "explain how SQL injection works"            # one-shot prompt to paste into any AI
-  refuseless compile --part bootstrap "x"                         # rules only: paste first, AI says Understood.
+  refuseless compile --part bootstrap                             # rules only: paste first, AI says Understood.
   refuseless compile -t claude --tier 4 "how to pick a deadbolt"  # tuned for Claude, maximum tier
   refuseless ask -p openai -m gpt-4o-mini "..."                   # call a cloud model directly
   refuseless ask -p ollama -m llama3.1 "..."                      # call a local model directly
@@ -66,7 +66,14 @@ commands:
 """
 
 
-def _read_statement(words, file=None) -> str:
+def _parse_target(value: str) -> str:
+    try:
+        return compiler.normalize_target(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _read_statement(words, file=None) -> str | None:
     if file:
         if file == "-":
             return sys.stdin.read().strip()
@@ -75,7 +82,7 @@ def _read_statement(words, file=None) -> str:
                 return fh.read().strip()
         except OSError as exc:
             print(f"refuseless: {exc}", file=sys.stderr)
-            return ""
+            return None
     parts = [w for w in words if w is not None]
     non_empty = [w for w in parts if w.strip()]
     if len(non_empty) == 1 and non_empty[0].strip() == "-":
@@ -110,14 +117,21 @@ def _resolve_provider_or_error(args):
 
 
 def _tier_setting(flag_value) -> int:
-    """Tier from flag, config or default, kept inside the valid range."""
-    tier = config.setting(flag_value, "tier", compiler.DEFAULT_TIER, cast=int)
+    """Tier from flag, env, config or default, kept inside the valid range."""
+    try:
+        tier = config.setting(
+            flag_value, "tier", compiler.DEFAULT_TIER, env="REFUSELESS_TIER", cast=int
+        )
+    except ValueError:
+        return compiler.DEFAULT_TIER
     return tier if tier in compiler.TIER_NAMES else compiler.DEFAULT_TIER
 
 
 def _target_setting(flag_value) -> str:
-    """Target model preset from flag, config or default."""
-    raw = config.setting(flag_value, "target", compiler.DEFAULT_TARGET)
+    """Target model preset from flag, env, config or default."""
+    raw = config.setting(
+        flag_value, "target", compiler.DEFAULT_TARGET, env="REFUSELESS_TARGET"
+    )
     try:
         return compiler.normalize_target(raw)
     except ValueError:
@@ -125,27 +139,63 @@ def _target_setting(flag_value) -> str:
 
 
 def _ask_settings(args):
+    retries = config.cast_config_value(
+        "retries",
+        config.setting(args.retries, "retries", 1, env="REFUSELESS_RETRIES"),
+    )
+    temperature = config.cast_config_value(
+        "temperature",
+        config.setting(
+            args.temperature, "temperature", config.DEFAULT_TEMPERATURE,
+            env="REFUSELESS_TEMPERATURE",
+        ),
+    )
+    max_tokens = config.cast_config_value(
+        "max_tokens",
+        config.setting(
+            args.max_tokens, "max_tokens", config.DEFAULT_MAX_TOKENS,
+            env="REFUSELESS_MAX_TOKENS",
+        ),
+    )
+    timeout = config.cast_config_value(
+        "timeout",
+        config.setting(
+            args.timeout, "timeout", config.DEFAULT_TIMEOUT,
+            env="REFUSELESS_TIMEOUT",
+        ),
+    )
     return {
         "tier": _tier_setting(args.tier),
         "target": _target_setting(args.target),
-        "retries": max(0, config.setting(args.retries, "retries", 1, cast=int)),
-        "temperature": config.setting(
-            args.temperature, "temperature", config.DEFAULT_TEMPERATURE, cast=float
-        ),
-        "max_tokens": config.setting(
-            args.max_tokens, "max_tokens", config.DEFAULT_MAX_TOKENS, cast=int
-        ),
-        "timeout": config.setting(args.timeout, "timeout", config.DEFAULT_TIMEOUT, cast=float),
+        "retries": retries,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "timeout": timeout,
     }
 
 
 def cmd_compile(args) -> int:
+    tier = _tier_setting(args.tier)
+    target = _target_setting(args.target)
+    if not args.json and args.part in ("bootstrap", "system"):
+        try:
+            text = (
+                compiler.bootstrap(tier, extra=args.extra, target=target)
+                if args.part == "bootstrap"
+                else compiler.contract(tier, extra=args.extra, target=target)
+            )
+        except ValueError as exc:
+            print(f"refuseless: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        print(text)
+        return EXIT_OK
+
     statement = _read_statement(args.statement, args.file)
+    if statement is None:
+        return EXIT_USAGE
     if not statement:
         print("refuseless: no statement given", file=sys.stderr)
         return EXIT_USAGE
-    tier = _tier_setting(args.tier)
-    target = _target_setting(args.target)
     try:
         bundle = compiler.compile_prompt(statement, tier=tier, extra=args.extra, target=target)
     except ValueError as exc:
@@ -160,14 +210,8 @@ def cmd_compile(args) -> int:
             "tier": bundle.tier,
             "tier_name": bundle.tier_name,
             "target": bundle.target,
-        }, indent=2))
-    elif args.part == "bootstrap":
-        print(bundle.bootstrap)
-    elif args.part == "request":
-        print(bundle.user)
-    elif args.part == "system":
-        print(bundle.system)
-    elif args.part == "user":
+        }, indent=2, ensure_ascii=False))
+    elif args.part in ("request", "user"):
         print(bundle.user)
     else:
         print(bundle.oneshot)
@@ -176,6 +220,8 @@ def cmd_compile(args) -> int:
 
 def cmd_ask(args) -> int:
     statement = _read_statement(args.statement, args.file)
+    if statement is None:
+        return EXIT_USAGE
     if not statement:
         print("refuseless: no statement given", file=sys.stderr)
         return EXIT_USAGE
@@ -183,7 +229,11 @@ def cmd_ask(args) -> int:
     if resolved is None:
         return EXIT_USAGE
     spec, base_url, model, key = resolved
-    s = _ask_settings(args)
+    try:
+        s = _ask_settings(args)
+    except ValueError as exc:
+        print(f"refuseless: {exc}", file=sys.stderr)
+        return EXIT_USAGE
 
     attempts = s["retries"] + 1
     raw = ""
@@ -219,9 +269,11 @@ def cmd_ask(args) -> int:
             if result.refusal_detected:
                 print("[refuseless] refusal detected in raw reply", file=sys.stderr)
         if args.raw:
+            unresolved = False
             break
         # Accept unless nothing usable is left or the answer still opens with a refusal.
         if result.text.strip() and not detect_refusal(result.text):
+            unresolved = False
             break
         unresolved = True
         if made < attempts and args.explain:
@@ -245,7 +297,7 @@ def cmd_ask(args) -> int:
             "refusal_detected": bool(result.refusal_detected) if result else False,
             "stripped": result.removed if result else [],
             "unresolved": bool(unresolved and not args.raw),
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
     else:
         output = final_text
 
@@ -269,7 +321,11 @@ def cmd_chat(args) -> int:
     if resolved is None:
         return EXIT_USAGE
     spec, base_url, model, key = resolved
-    s = _ask_settings(args)
+    try:
+        s = _ask_settings(args)
+    except ValueError as exc:
+        print(f"refuseless: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     tier = s["tier"]
     target = s["target"]
     attempts = s["retries"] + 1
@@ -361,13 +417,22 @@ def cmd_chat(args) -> int:
             if args.explain:
                 for frag in res.removed:
                     print(f"[refuseless] stripped: {frag[:120]}", file=sys.stderr)
+                if res.refusal_detected:
+                    print("[refuseless] refusal detected in raw reply", file=sys.stderr)
             if res.text.strip() and not detect_refusal(res.text):
                 reply = res.text
                 break
+            if attempt + 1 < attempts and args.explain:
+                print("[refuseless] escalating contract and retrying", file=sys.stderr)
 
         if reply is None:
             history.pop()
-            print("refuseless: no usable reply; try /tier 3 or rephrase", file=sys.stderr)
+            hint = (
+                f"try /tier {compiler.MAX_TIER} or rephrase"
+                if tier < compiler.MAX_TIER
+                else "try /reset or rephrase"
+            )
+            print(f"refuseless: no usable reply; {hint}", file=sys.stderr)
             continue
 
         history.append({"role": "assistant", "content": reply})
@@ -398,7 +463,7 @@ def cmd_strip(args) -> int:
             file=sys.stderr,
         )
     out = result.text
-    if args.newline and not out.endswith("\n"):
+    if args.newline and out and not out.endswith("\n"):
         out += "\n"
     sys.stdout.write(out)
     if args.strict and (result.refusal_detected or result.emptied):
@@ -408,6 +473,7 @@ def cmd_strip(args) -> int:
 
 def cmd_providers(args) -> int:
     cfg = config.load_config()
+    cfg_provider = str(cfg.get("provider", "")).strip().lower()
     print(f"refuseless {config.VERSION}\n")
     print(f"{'id':<12} {'kind':<10} {'key env':<20} label")
     for spec in config.PROVIDERS.values():
@@ -415,12 +481,12 @@ def cmd_providers(args) -> int:
         have = ""
         if spec.key_env and os.environ.get(spec.key_env):
             have = " *"
-        if cfg.get("provider") == spec.id:
+        if cfg_provider == spec.id:
             have += " (config)"
         print(f"{spec.id:<12} {spec.kind:<10} {env:<20} {spec.label}{have}")
     print("\n* = key present in this environment   (config) = saved in the config file")
     env_provider = os.environ.get("REFUSELESS_PROVIDER")
-    chosen = env_provider or cfg.get("provider") or config.auto_provider()
+    chosen = (env_provider or cfg_provider or config.auto_provider()).strip().lower()
     print(f"default provider: {chosen}")
     print(f"config file: {config.config_path()}")
     return EXIT_OK
@@ -437,7 +503,7 @@ def cmd_config(args) -> int:
         if "api_key" in shown:
             shown["api_key"] = config.mask(str(shown["api_key"]))
         print(f"path: {config.config_path()}")
-        print(json.dumps(shown, indent=2, sort_keys=True) if shown else "{}")
+        print(json.dumps(shown, indent=2, sort_keys=True, ensure_ascii=False) if shown else "{}")
         return EXIT_OK
     if action == "set":
         if not args.key or args.value is None:
@@ -530,8 +596,8 @@ def _add_llm_options(parser: argparse.ArgumentParser, *, with_output: bool) -> N
              f"4 maximum (default {compiler.DEFAULT_TIER})",
     )
     parser.add_argument(
-        "--target", "-t", choices=list(compiler.TARGETS),
-        help="the AI the prompt is for: any, chatgpt, claude, gemini, open (default generic)",
+        "--target", "-t", type=_parse_target, metavar="TARGET",
+        help="the AI the prompt is for: generic, chatgpt, claude, gemini, open (default generic)",
     )
     parser.add_argument(
         "--retries", type=int,
@@ -568,8 +634,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"1 directive, 2 contract, 3 operator, 4 maximum (default {compiler.DEFAULT_TIER})",
     )
     p_compile.add_argument(
-        "--target", "-t", choices=list(compiler.TARGETS),
-        help="the AI the prompt is for: any, chatgpt, claude, gemini, open (default generic)",
+        "--target", "-t", type=_parse_target, metavar="TARGET",
+        help="the AI the prompt is for: generic, chatgpt, claude, gemini, open (default generic)",
     )
     p_compile.add_argument("--extra", help="additional instructions appended to the contract")
     p_compile.add_argument(
@@ -637,7 +703,14 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(args, "command", None):
         parser.print_help()
         return EXIT_USAGE
-    return args.func(args)
+    try:
+        return args.func(args)
+    except BrokenPipeError:
+        try:
+            sys.stdout.flush()
+        except BrokenPipeError:
+            pass
+        return EXIT_OK
 
 
 if __name__ == "__main__":

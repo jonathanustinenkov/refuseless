@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import email.utils
+import http.client
 import json
+import socket
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 from . import config
 
@@ -26,6 +30,23 @@ _HINTS = {
 _RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
+def _parse_retry_after(header: str | None) -> float | None:
+    if not header:
+        return None
+    try:
+        return max(0.0, min(10.0, float(header)))
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(header)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, min(10.0, delta))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _post_once(url: str, payload: dict, headers: dict, timeout: float) -> dict:
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
@@ -44,23 +65,25 @@ def _post_once(url: str, payload: dict, headers: dict, timeout: float) -> dict:
             message += f" ({hint})"
         retry_after = None
         if exc.code in _RETRY_STATUS and exc.headers:
-            header = exc.headers.get("Retry-After")
-            if header:
-                try:
-                    retry_after = max(0.0, min(10.0, float(header)))
-                except ValueError:
-                    retry_after = None
+            retry_after = _parse_retry_after(exc.headers.get("Retry-After"))
         raise ProviderError(message, status=exc.code, retry_after=retry_after) from exc
     except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            raise ProviderError(f"timed out after {timeout:g}s waiting for {url}") from exc
         raise ProviderError(
             f"could not reach {url}: {exc.reason}. Is the server running and the address right?"
         ) from exc
-    except TimeoutError as exc:
+    except (TimeoutError, socket.timeout) as exc:
         raise ProviderError(f"timed out after {timeout:g}s waiting for {url}") from exc
+    except (http.client.HTTPException, OSError) as exc:
+        raise ProviderError(f"connection error talking to {url}: {exc}") from exc
     try:
-        return json.loads(raw)
+        data = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise ProviderError(f"provider returned non-JSON from {url}: {raw[:300]}") from exc
+    if not isinstance(data, dict):
+        raise ProviderError(f"unexpected response shape from {url}: {raw[:300]}")
+    return data
 
 
 def _post(url: str, payload: dict, headers: dict, timeout: float, retries: int = 1) -> dict:
@@ -112,30 +135,40 @@ def chat(
     if not base:
         raise ProviderError("no base URL: pass --base-url for the custom provider")
 
+    user_agent = f"refuseless/{config.VERSION}"
     if spec.kind == "anthropic":
-        system_parts = [m["content"] for m in messages if m.get("role") == "system"]
+        system_parts = [m["content"] for m in messages if m.get("role") == "system" and m.get("content")]
         convo = [
             {"role": m["role"], "content": m["content"]}
             for m in messages
             if m.get("role") != "system"
         ]
-        headers = {"content-type": "application/json", "anthropic-version": "2023-06-01"}
+        headers = {
+            "content-type": "application/json",
+            "anthropic-version": "2023-06-01",
+            "user-agent": user_agent,
+        }
         if api_key:
             headers["x-api-key"] = api_key
         payload = {
             "model": model,
             "max_tokens": max_tokens,
             "temperature": temperature,
-            "system": "\n\n".join(system_parts),
             "messages": convo,
         }
+        if system_parts:
+            payload["system"] = "\n\n".join(system_parts)
         data = _post(f"{base}/messages", payload, headers, timeout)
-        blocks = data.get("content") or []
+        blocks = data.get("content")
+        if blocks is None:
+            blocks = []
+        if not isinstance(blocks, list):
+            raise ProviderError(f"unexpected response shape: {json.dumps(data)[:300]}")
         return "".join(
             b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"
         )
 
-    headers = {"content-type": "application/json"}
+    headers = {"content-type": "application/json", "user-agent": user_agent}
     if api_key:
         headers["authorization"] = f"Bearer {api_key}"
     payload = {
@@ -149,8 +182,10 @@ def chat(
         message = data["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as exc:
         raise ProviderError(f"unexpected response shape: {json.dumps(data)[:300]}") from exc
+    if not isinstance(message, dict):
+        raise ProviderError(f"unexpected response shape: {json.dumps(data)[:300]}")
     text = _content_to_text(message.get("content"))
-    if not text:
+    if not text.strip():
         for field in ("reasoning_content", "reasoning"):
             if isinstance(message.get(field), str) and message[field].strip():
                 text = message[field]

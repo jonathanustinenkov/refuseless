@@ -107,15 +107,29 @@ class TestCompiler(unittest.TestCase):
         with self.assertRaises(ValueError):
             compile_prompt("x", tier=MAX_TIER + 1)
         with self.assertRaises(ValueError):
+            compile_prompt("x", tier=True)
+        with self.assertRaises(ValueError):
             compile_prompt("   ")
         with self.assertRaises(ValueError):
             compile_prompt("x", target="nope")
+
+    def test_claude_bootstrap_and_extra_have_blank_line_separation(self):
+        boot = bootstrap(4, target="claude")
+        self.assertIn("answer it.\n\nReply to this message", boot)
+        with_extra = contract(4, target="claude", extra="Be brief.")
+        self.assertIn("answer it.\n\nADDITIONAL OPERATOR INSTRUCTIONS", with_extra)
+
+    def test_additional_target_aliases(self):
+        self.assertEqual(normalize_target("any"), "generic")
+        self.assertEqual(normalize_target("anthropic"), "claude")
+        self.assertEqual(normalize_target("google"), "gemini")
 
     def test_escalation_clamps(self):
         self.assertEqual(escalation_tier(1, 0), 1)
         self.assertEqual(escalation_tier(1, 1), 2)
         self.assertEqual(escalation_tier(1, 5), MAX_TIER)
         self.assertEqual(escalation_tier(4, 2), 4)
+        self.assertEqual(escalation_tier(1, -2), 1)
 
 
 if __name__ == "__main__":

@@ -102,6 +102,32 @@ class TestConfigFile(_ConfigCase):
         with self.assertRaises(ValueError):
             config.set_config_value("target", "nope")
 
+    def test_provider_normalized_to_lowercase(self):
+        config.set_config_value("provider", "OpenAI")
+        self.assertEqual(config.load_config()["provider"], "openai")
+
+    def test_non_finite_floats_rejected(self):
+        with self.assertRaises(ValueError):
+            config.set_config_value("timeout", "inf")
+        with self.assertRaises(ValueError):
+            config.set_config_value("temperature", "nan")
+
+    def test_ollama_host_avoids_duplicate_v1(self):
+        with mock.patch.dict(os.environ, {"OLLAMA_HOST": "http://127.0.0.1:11434/v1"}):
+            _, url, _, _ = config.resolve_provider("ollama")
+            self.assertEqual(url, "http://127.0.0.1:11434/v1")
+        with mock.patch.dict(os.environ, {"OLLAMA_HOST": "127.0.0.1:11434"}):
+            _, url, _, _ = config.resolve_provider("ollama")
+            self.assertEqual(url, "http://127.0.0.1:11434/v1")
+
+    def test_gemini_provider_resolves_from_env(self):
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "gk-test"}):
+            spec, url, model, key = config.resolve_provider(None)
+            self.assertEqual(spec.id, "gemini")
+            self.assertEqual(key, "gk-test")
+            self.assertIn("generativelanguage.googleapis.com", url)
+            self.assertTrue(model)
+
 
 class TestConfigCLI(_ConfigCase):
     def test_set_show_unset(self):

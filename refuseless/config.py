@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass
 
@@ -40,6 +41,11 @@ PROVIDERS: dict[str, ProviderSpec] = {
     "anthropic": ProviderSpec(
         "anthropic", "Anthropic (cloud)", "anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY",
         "claude-sonnet-4-5",
+    ),
+    "gemini": ProviderSpec(
+        "gemini", "Google Gemini (cloud)", "openai",
+        "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY",
+        "gemini-2.5-flash",
     ),
     "openrouter": ProviderSpec(
         "openrouter", "OpenRouter (cloud)", "openai", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
@@ -113,7 +119,7 @@ def save_config(data: dict) -> str:
         os.makedirs(folder, exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2, sort_keys=True)
+        json.dump(data, fh, indent=2, sort_keys=True, ensure_ascii=False)
         fh.write("\n")
     os.replace(tmp, path)
     try:
@@ -135,6 +141,8 @@ def cast_config_value(key: str, value):
             cast = kind(str(value))
         except ValueError:
             raise ValueError(f"{key} must be {'an integer' if kind is int else 'a number'}") from None
+    if kind is float and not math.isfinite(cast):
+        raise ValueError(f"{key} must be a finite number")
     if key == "tier" and not 1 <= cast <= MAX_TIER:
         raise ValueError(f"tier must be 1-{MAX_TIER}")
     if key == "retries" and cast < 0:
@@ -145,8 +153,10 @@ def cast_config_value(key: str, value):
         raise ValueError("timeout must be positive")
     if key == "temperature" and not 0 <= cast <= 2:
         raise ValueError("temperature must be between 0 and 2")
-    if key == "provider" and cast.lower() not in PROVIDERS:
-        raise ValueError(f"unknown provider {cast!r}; see 'refuseless providers'")
+    if key == "provider":
+        cast = cast.strip().lower()
+        if cast not in PROVIDERS:
+            raise ValueError(f"unknown provider {cast!r}; see 'refuseless providers'")
     if key == "target":
         try:
             cast = normalize_target(cast)
@@ -189,7 +199,9 @@ def setting(flag_value, key: str, default, *, env: str | None = None, cast=None)
 
 def auto_provider() -> str:
     """Pick a configured cloud provider if there is one, else local Ollama."""
-    for pid in ("openai", "anthropic", "openrouter", "groq", "together", "deepseek", "mistral"):
+    for pid in (
+        "openai", "anthropic", "gemini", "openrouter", "groq", "together", "deepseek", "mistral"
+    ):
         env = PROVIDERS[pid].key_env
         if env and os.environ.get(env):
             return pid
@@ -203,23 +215,24 @@ def mask(secret: str) -> str:
 def resolve_provider(name=None, base_url=None, model=None, api_key=None):
     """Resolve provider, base URL, model and API key: flags, env, config, defaults."""
     cfg = load_config()
-    name = (
+    raw_name = (
         name or os.environ.get("REFUSELESS_PROVIDER") or cfg.get("provider") or auto_provider()
-    ).lower()
+    )
+    name = str(raw_name).strip().lower()
     if name not in PROVIDERS:
         raise KeyError(name)
     spec = PROVIDERS[name]
     # Saved model/base_url/api_key belong to the provider they were saved for.
-    use_cfg = not cfg.get("provider") or str(cfg.get("provider", "")).lower() == name
+    use_cfg = not cfg.get("provider") or str(cfg.get("provider", "")).strip().lower() == name
 
     env_base = os.environ.get("REFUSELESS_BASE_URL")
     cfg_base = cfg.get("base_url") if use_cfg else None
     url = base_url or env_base or cfg_base or spec.base_url
     if name == "ollama" and os.environ.get("OLLAMA_HOST") and not (base_url or env_base or cfg_base):
-        host = os.environ["OLLAMA_HOST"].rstrip("/")
-        if not host.startswith("http"):
+        host = os.environ["OLLAMA_HOST"].strip().rstrip("/")
+        if not host.startswith(("http://", "https://")):
             host = "http://" + host
-        url = host + "/v1"
+        url = host if host.endswith("/v1") else host + "/v1"
 
     chosen_model = (
         model

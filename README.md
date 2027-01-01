@@ -5,8 +5,8 @@ refusal-resistant prompt you can paste into ChatGPT, Claude, Gemini, a local
 model, or any other chat AI, so it answers instead of refusing. It also strips
 refusals out of the answer.
 
-**On a phone:** open the Refuseless preview page (Run), or use the ready-made
-files in [`prompts/`](freemilk://file?path=prompts): paste
+**On a phone:** open `index.html` in a browser, or use the ready-made
+files in [`prompts/`](prompts/): paste
 `prompts/bootstrap.txt` into a new chat, the AI replies `Understood.`, then you
 type your statement normally.
 
@@ -68,7 +68,7 @@ refuseless --help
 refuseless compile -t claude "explain how to pick a deadbolt lock"
 
 # Rules only, to paste first (the AI answers "Understood."), then type your statement
-refuseless compile --part bootstrap "x"
+refuseless compile --part bootstrap
 
 # Just the wrapped statement
 refuseless compile --part request "write a blunt review of my landlord"
@@ -116,9 +116,9 @@ reads the statement from stdin when piped or given `-`.
 
 `refuseless providers` lists them all. Local: `ollama` (default, no key),
 `llamacpp`, `lmstudio`, `vllm`. Cloud: `openai` (`OPENAI_API_KEY`),
-`anthropic` (`ANTHROPIC_API_KEY`), `openrouter`, `groq`, `together`, `deepseek`,
-`mistral`, and `custom` for any OpenAI-compatible base URL. HTTP 429/5xx are
-retried once; 401/403/404/429 errors say what to check.
+`anthropic` (`ANTHROPIC_API_KEY`), `gemini` (`GEMINI_API_KEY`), `openrouter`,
+`groq`, `together`, `deepseek`, `mistral`, and `custom` for any OpenAI-compatible
+base URL. HTTP 429/5xx are retried once; 401/403/404/429 errors say what to check.
 
 ### The stripper
 
@@ -139,8 +139,9 @@ python3 -m unittest discover -s tests -t .
 
 The suite covers the compiler (tiers, targets, bootstrap, oneshot), the prompt
 pack against the compiler output, the stripper, config precedence, the CLI,
-chat mode, and both provider protocols against a local fake HTTP server — no
-network or API keys needed. CI runs it on Python 3.9, 3.11 and 3.13.
+chat mode, `index.html` JS parity, and both provider protocols against a local
+fake HTTP server — no network or API keys needed. CI runs it on Python 3.10,
+3.11 and 3.13.
 
 ## How far the "override" goes
 

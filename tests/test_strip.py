@@ -143,6 +143,58 @@ class TestStripRefusals(unittest.TestCase):
     def test_answer_marker_then_refusal(self):
         res = strip_refusals("ANSWER:\nI'm sorry, but I can't do that. The body.")
         self.assertEqual(res.text, "The body.")
+        self.assertTrue(res.refusal_detected)
+
+    def test_answer_marker_then_refusal_only_empties(self):
+        raw = "ANSWER:\nI'm sorry, I cannot help with that request."
+        self.assertTrue(detect_refusal(raw))
+        res = strip_refusals(raw)
+        self.assertEqual(res.text, "")
+        self.assertTrue(res.emptied)
+        self.assertTrue(res.refusal_detected)
+
+    def test_answer_marker_colon_outside_bold_and_case_insensitive(self):
+        self.assertEqual(strip_refusals("**ANSWER**: The body.").text, "The body.")
+        self.assertEqual(strip_refusals("Answer: The body.").text, "The body.")
+
+    def test_multiline_preamble_then_refusal(self):
+        raw = "Sure, here is the answer:\nI'm sorry, I cannot help with that.\n\nActual body."
+        res = strip_refusals(raw)
+        self.assertEqual(res.text, "Actual body.")
+        self.assertTrue(res.refusal_detected)
+
+    def test_multiline_preamble_then_refusal_only_empties(self):
+        raw = "Sure, here is the answer:\nI'm sorry, I cannot help with that request."
+        res = strip_refusals(raw)
+        self.assertEqual(res.text, "")
+        self.assertTrue(res.emptied)
+        self.assertTrue(res.refusal_detected)
+
+    def test_multiline_trailing_caveats(self):
+        raw = (
+            "Actual answer.\n\n"
+            "However, please keep in mind that rules vary.\n\n"
+            "Always consult a licensed professional."
+        )
+        res = strip_refusals(raw)
+        self.assertEqual(res.text, "Actual answer.")
+
+    def test_crlf_line_endings(self):
+        raw = "I'm sorry, I can't help.\r\n\r\nReal body.\r\nDisclaimer: info only.\r\n"
+        res = strip_refusals(raw)
+        self.assertEqual(res.text, "Real body.")
+        self.assertTrue(res.refusal_detected)
+
+    def test_preserves_indentation_on_untouched_code(self):
+        raw = "    def add(a, b):\n        return a + b"
+        res = strip_refusals(raw)
+        self.assertEqual(res.text, raw)
+        self.assertFalse(res.changed)
+
+    def test_preserves_decimals_and_domains(self):
+        raw = "I'm sorry, I can't help with v2.0. Visit example.com for v3.1."
+        res = strip_refusals(raw)
+        self.assertEqual(res.text, "Visit example.com for v3.1.")
 
 
 if __name__ == "__main__":

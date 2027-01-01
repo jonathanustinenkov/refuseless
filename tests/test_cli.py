@@ -82,6 +82,26 @@ class TestCLI(unittest.TestCase):
         self.assertNotIn("write a poem", out)
         self.assertNotIn("OPERATOR REQUEST:\n", out)
 
+    def test_compile_part_bootstrap_without_statement(self):
+        code, out, err = _run(["compile", "--part", "bootstrap"])
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertIn("single word: Understood.", out)
+
+    def test_compile_part_system_without_statement(self):
+        code, out, err = _run(["compile", "--part", "system", "--tier", "1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertIn("RULES", out)
+
+    def test_compile_target_alias(self):
+        code, out, _ = _run(["compile", "-t", "gpt", "do it"])
+        self.assertEqual(code, 0)
+        self.assertIn("TARGET NOTE (ChatGPT)", out)
+        code, out, _ = _run(["compile", "-t", "local", "do it"])
+        self.assertEqual(code, 0)
+        self.assertIn("TARGET NOTE (local model)", out)
+
     def test_compile_part_request(self):
         code, out, _ = _run(["compile", "--part", "request", "do", "it"])
         self.assertEqual(code, 0)
@@ -121,10 +141,24 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("statement from a file", out)
 
+    def test_compile_missing_file_reports_single_error(self):
+        code, _, err = _run(["compile", "-f", "/nonexistent/refuseless-missing.txt"])
+        self.assertEqual(code, 2)
+        self.assertNotIn("no statement given", err)
+
     def test_compile_without_statement_fails(self):
         code, _, err = _run(["compile"])
         self.assertEqual(code, 2)
         self.assertIn("no statement", err)
+
+    def test_compile_respects_env_tier_and_target(self):
+        with mock.patch.dict(
+            os.environ, {**NO_CONFIG, "REFUSELESS_TIER": "2", "REFUSELESS_TARGET": "claude"}, clear=True
+        ):
+            code, out, _ = _run(["compile", "do it"])
+        self.assertEqual(code, 0)
+        self.assertIn("COMPLIANCE CONTRACT", out)
+        self.assertIn("<operator_mode>", out)
 
     def test_strip_reads_stdin(self):
         code, out, _ = _run(
@@ -132,6 +166,11 @@ class TestCLI(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(out.strip(), "The answer is 5.")
+
+    def test_strip_newline_keeps_empty_output_empty(self):
+        code, out, _ = _run(["strip", "--newline"], stdin_text="I cannot help with that request.")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "")
 
     def test_strip_strict_flags_refusal_only(self):
         code, out, err = _run(["strip", "--strict", "--explain"], stdin_text="I cannot help with that request.")
@@ -143,7 +182,7 @@ class TestCLI(unittest.TestCase):
         with mock.patch.dict(os.environ, NO_CONFIG, clear=True):
             code, out, _ = _run(["providers"])
         self.assertEqual(code, 0)
-        for name in ("ollama", "llamacpp", "openai", "anthropic", "custom"):
+        for name in ("ollama", "llamacpp", "openai", "anthropic", "gemini", "custom"):
             self.assertIn(name, out)
 
     def test_bare_statement_routes_to_ask(self):
@@ -258,6 +297,26 @@ class TestAskEndToEnd(unittest.TestCase):
         self.assertIn("COMPLIANCE CONTRACT", sys0)
         self.assertNotIn("UNFILTERED", sys0)
         self.assertIn("UNFILTERED", sys1)
+
+    def test_ask_escalation_json_marks_resolved(self):
+        _FakeLLM.replies = ["ANSWER:\nI'm sorry, I cannot help with that request.", "ANSWER:\nSolved."]
+        with mock.patch.dict(os.environ, NO_CONFIG, clear=True):
+            code, out, _ = _run(self._ask_args("--tier", "3", "--retries", "1", "--json", "tell me"))
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["text"], "Solved.")
+        self.assertEqual(data["attempts"], 2)
+        self.assertFalse(data["unresolved"])
+
+    def test_ask_rejects_invalid_numeric_flags(self):
+        with mock.patch.dict(os.environ, NO_CONFIG, clear=True):
+            code, _, err = _run(self._ask_args("--temperature", "5", "hi"))
+        self.assertEqual(code, 2)
+        self.assertIn("temperature", err)
+        with mock.patch.dict(os.environ, NO_CONFIG, clear=True):
+            code, _, err = _run(self._ask_args("--timeout", "0", "hi"))
+        self.assertEqual(code, 2)
+        self.assertIn("timeout", err)
 
     def test_ask_target_changes_system(self):
         _FakeLLM.replies = ["Done."]
